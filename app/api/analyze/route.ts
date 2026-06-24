@@ -1,5 +1,4 @@
 import { NextResponse } from 'next/server';
-import { analyzeDocumentText } from '@/lib/analyzeDoc';
 
 const SYSTEM_PROMPT =
   'You are a Section 508 and WCAG 2.1 Level AA accessibility compliance auditor. Analyze the provided document content and return ONLY valid JSON, no markdown, no explanation outside the JSON.';
@@ -33,60 +32,35 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Request body must include text.' }, { status: 400 });
     }
 
-    const provider = (process.env.AI_PROVIDER || 'openai').toLowerCase();
+    if (!process.env.GROQ_API_KEY) throw new Error('GROQ_API_KEY is not configured.');
 
-    if (provider === 'groq') {
-      const apiKey = process.env.GROQ_API_KEY;
-      if (!apiKey) {
-        return NextResponse.json({ error: 'GROQ_API_KEY is not configured.' }, { status: 500 });
-      }
+    const USER_PROMPT = userPrompt(text.slice(0, 12000));
 
-      const USER_PROMPT = userPrompt(text.slice(0, 12000));
+    const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${process.env.GROQ_API_KEY}`
+      },
+      body: JSON.stringify({
+        model: "llama-3.3-70b-versatile",
+        messages: [
+          { role: "system", content: SYSTEM_PROMPT },
+          { role: "user", content: USER_PROMPT }
+        ],
+        temperature: 0.2,
+        max_tokens: 1500
+      })
+    });
 
-      const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify({
-          model: 'llama-3.3-70b-versatile',
-          messages: [
-            { role: 'system', content: SYSTEM_PROMPT },
-            { role: 'user', content: USER_PROMPT },
-          ],
-          temperature: 0.2,
-          max_tokens: 1500,
-        }),
-      });
+    const data = await response.json();
+    const text_content = data.choices[0].message.content;
 
-      if (!response.ok) {
-        const bodyText = await response.text();
-        return NextResponse.json({ error: `Groq request failed: ${bodyText}` }, { status: 500 });
-      }
+    // Strip markdown fences if model adds them
+    const clean = text_content.replace(/```json|```/g, "").trim();
+    const result = JSON.parse(clean);
 
-      const data = await response.json();
-      const textResp = data?.choices?.[0]?.message?.content;
-      if (!textResp || typeof textResp !== 'string') {
-        return NextResponse.json({ error: 'Groq returned unexpected response shape.' }, { status: 500 });
-      }
-
-      // Strip markdown fences if model adds them
-      const clean = textResp.replace(/```json|```/g, '').trim();
-
-      let result;
-      try {
-        result = JSON.parse(clean);
-      } catch (err) {
-        return NextResponse.json({ error: 'Failed to parse JSON from Groq response.' }, { status: 500 });
-      }
-
-      return NextResponse.json(result);
-    }
-
-    // fallback to existing analyzeDocumentText for non-groq providers
-    const analysis = await analyzeDocumentText(text);
-    return NextResponse.json(analysis);
+    return NextResponse.json(result);
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unknown server error';
     return NextResponse.json({ error: message }, { status: 500 });
